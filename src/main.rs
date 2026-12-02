@@ -1,0 +1,373 @@
+//! TinyVox: hold the trigger key (right Option unless chosen otherwise), speak, let go: the text lands in the focused
+//! field. A short tap starts hands-free dictation (tap again to finish), Esc cancels.
+//! Speech models come from the tinyasr repository: picked on first launch (or in the menu), downloaded once.
+
+mod audio;
+mod engine;
+mod hotkey;
+mod hud;
+mod login;
+mod models;
+mod paste;
+mod tray;
+
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::ptr::NonNull;
+use std::sync::mpsc::Sender;
+use std::time::{Duration, Instant};
+
+use block2::RcBlock;
+use dispatch2::{DispatchQueue, DispatchTime};
+use objc2::MainThreadOnly;
+use objc2_app_kit::{NSAlert, NSAlertFirstButtonReturn, NSApplication, NSApplicationActivationPolicy, NSPopUpButton};
+use objc2_foundation::{MainThreadMarker, NSBundle, NSPoint, NSRect, NSSize, NSString, NSTimer, ns_string};
+
+use engine::{Cmd, Out};
+use hotkey::{Key, Trigger};
+use hud::Mode;
+use models::Entry;
+use tray::Tray;
+
+/// A press shorter than this is a tap: hands-free mode.
+const TAP: Duration = Duration::from_millis(300);
+/// Held this long with no other key, the trigger starts a dictation: a shortcut (⌘C, ⌥-letters) never opens the
+/// microphone or the island. Speech starts later than this anyway.
+const START_DELAY: Duration = Duration::from_millis(180);
+/// Without a model and without the catalog (offline): try again after this.
+const CATALOG_RETRY: Duration = Duration::from_secs(30);
+
+#[derive(Clone, Copy, PartialEq)]
+enum Phase {
+    Idle,
+    /// Trigger down, not yet START_DELAY.
+    Pending(Instant),
+    Holding(Instant),
+    Locked,
+    Finishing,
+}
+
+struct App {
+    phase: Phase,
+    id: u64,
+    mic: Option<audio::Mic>,
+    engine: Sender<Cmd>,
+    tray: Tray,
+    /// The model loaded (or loading).
+    model: Option<String>,
+    downloading: Option<String>,
+    /// Downloaded during a dictation: loaded once it ends.
+    pending: Option<String>,
+    /// "No connection" was shown already (offline retries stay quiet).
+    offline_shown: bool,
+}
+
+thread_local! {
+    static APP: RefCell<Option<App>> = const { RefCell::new(None) };
+}
+
+fn main() {
+    let mtm = MainThreadMarker::new().expect("main thread");
+    let app = NSApplication::sharedApplication(mtm);
+    app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+
+    let res = PathBuf::from(NSBundle::mainBundle().resourcePath().expect("bundle resources").to_string());
+    let engine = engine::start(res.join("silero_vad.onnx"), |out| main_async(move || on_engine(out)));
+    let local = models::local();
+    hud::init(mtm);
+    let mut a = App {
+        phase: Phase::Idle,
+        id: 0,
+        mic: None,
+        engine,
+        tray: Tray::new(mtm, local.clone(), Tray::saved_trigger()),
+        model: None,
+        downloading: None,
+        pending: None,
+        offline_shown: false,
+    };
+    let names: Vec<&str> = local.iter().map(String::as_str).collect();
+    if let Some(i) = Tray::preferred(&names) {
+        a.load(&local[i]);
+    }
+    hotkey::set_trigger(Tray::saved_trigger());
+    APP.set(Some(a));
+    fetch_catalog();
+    login::register_once();
+
+    eprintln!("tinyvox: accessibility {}", paste::ensure_accessibility());
+    if hotkey::install(on_key) {
+        eprintln!("tinyvox: keyboard tap installed");
+    } else {
+        // Keeps trying until the permission is granted: no restart needed.
+        let block = RcBlock::new(|t: NonNull<NSTimer>| {
+            if hotkey::install(on_key) {
+                eprintln!("tinyvox: keyboard tap installed");
+                unsafe { t.as_ref() }.invalidate();
+            }
+        });
+        unsafe { NSTimer::scheduledTimerWithTimeInterval_repeats_block(1.0, true, &block) };
+    }
+    app.run();
+}
+
+fn main_async(f: impl FnOnce() + Send + 'static) {
+    DispatchQueue::main().exec_async(f);
+}
+
+fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> R {
+    APP.with_borrow_mut(|a| f(a.as_mut().expect("app not set up")))
+}
+
+fn on_key(key: Key) {
+    with_app(|a| match (a.phase, key) {
+        (Phase::Idle, Key::Down) => {
+            let t0 = Instant::now();
+            a.phase = Phase::Pending(t0);
+            let when = DispatchTime::try_from(START_DELAY).unwrap();
+            let _ = DispatchQueue::main().after(when, move || {
+                with_app(|a| {
+                    if a.phase == Phase::Pending(t0) {
+                        a.start(t0);
+                    }
+                })
+            });
+        }
+        // A tap: hands-free.
+        (Phase::Pending(t0), Key::Up) => {
+            a.start(t0);
+            a.lock();
+        }
+        (Phase::Pending(_), Key::Other | Key::Esc) => a.phase = Phase::Idle,
+        (Phase::Holding(t0), Key::Up) if t0.elapsed() < TAP => a.lock(),
+        (Phase::Holding(_), Key::Up) | (Phase::Locked, Key::Down) => a.stop(),
+        (Phase::Holding(_) | Phase::Locked, Key::Esc) | (Phase::Holding(_), Key::Other) => a.cancel(),
+        _ => {}
+    });
+}
+
+pub fn on_pick_key(t: Trigger) {
+    with_app(|a| {
+        a.cancel();
+        hotkey::set_trigger(t);
+        a.tray.set_trigger(t);
+    });
+}
+
+fn on_engine(out: Out) {
+    with_app(|a| match out {
+        Out::Live { id, stable, tail } if id == a.id && a.phase != Phase::Idle => hud::set_text(&stable, &tail),
+        Out::Final { id, text } if id == a.id && a.phase != Phase::Idle => {
+            a.close();
+            hud::hide();
+            if !text.is_empty() {
+                paste::paste(&text);
+            }
+        }
+        Out::Failed { model, error } => {
+            eprintln!("tinyvox: {}: {error}", model.display());
+            let _ = std::fs::remove_file(&model);
+            if let Some(name) = model.file_stem().and_then(|s| s.to_str()) {
+                a.tray.set_local(name, false);
+            }
+            a.model = None;
+            a.tray.set_model(None);
+            hud::error("The model is damaged: download it again from the TinyVox menu");
+        }
+        _ => {}
+    });
+}
+
+fn fetch_catalog() {
+    models::fetch_catalog(|r| main_async(move || on_catalog(r)));
+}
+
+fn on_catalog(r: Result<Vec<Entry>, String>) {
+    let catalog = match r {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("tinyvox: catalog: {e}");
+            let warn = with_app(|a| a.model.is_none() && !std::mem::replace(&mut a.offline_shown, true));
+            if warn {
+                hud::error("No connection to GitHub: could not get the model list");
+            }
+            let when = DispatchTime::try_from(CATALOG_RETRY).unwrap();
+            let _ = DispatchQueue::main().after(when, fetch_catalog);
+            return;
+        }
+    };
+    let first_run = with_app(|a| {
+        a.tray.merge_catalog(catalog.clone());
+        a.model.is_none() && a.downloading.is_none()
+    });
+    // Outside the app borrow: the dialog runs a nested event loop.
+    if first_run && let Some(i) = pick_model(&catalog) {
+        with_app(|a| a.download(catalog[i].clone()));
+    }
+}
+
+/// First launch: which model to download. None: later (from the menu).
+fn pick_model(catalog: &[Entry]) -> Option<usize> {
+    let mtm = MainThreadMarker::new().unwrap();
+    let alert = NSAlert::new(mtm);
+    alert.setMessageText(ns_string!("Choose a speech model"));
+    alert.setInformativeText(ns_string!(
+        "The model downloads once from the TinyASR repository and then works offline. \
+         You can switch it later in the TinyVox menu in the menu bar."
+    ));
+    let popup = NSPopUpButton::initWithFrame_pullsDown(
+        NSPopUpButton::alloc(mtm),
+        NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(320.0, 28.0)),
+        false,
+    );
+    for e in catalog {
+        popup.addItemWithTitle(&NSString::from_str(&format!("{} — {:.0} MB", tray::title(&e.name), e.size as f64 / 1e6)));
+    }
+    let names: Vec<&str> = catalog.iter().map(|e| e.name.as_str()).collect();
+    popup.selectItemAtIndex(Tray::preferred(&names).unwrap_or(0) as isize);
+    alert.setAccessoryView(Some(&popup));
+    alert.addButtonWithTitle(ns_string!("Download"));
+    alert.addButtonWithTitle(ns_string!("Later"));
+    #[allow(deprecated)]
+    NSApplication::sharedApplication(mtm).activateIgnoringOtherApps(true);
+    (alert.runModal() == NSAlertFirstButtonReturn).then(|| popup.indexOfSelectedItem() as usize)
+}
+
+pub fn on_pick_model(i: usize) {
+    with_app(|a| {
+        let m = &a.tray.models[i];
+        if m.local {
+            let name = m.name.clone();
+            if a.model.as_deref() != Some(name.as_str()) {
+                a.cancel();
+                a.load(&name);
+            }
+        } else if a.downloading.is_none()
+            && let Some(e) = m.entry.clone()
+        {
+            a.download(e);
+        }
+    });
+}
+
+impl App {
+    fn load(&mut self, name: &str) {
+        self.model = Some(name.to_string());
+        self.tray.set_model(Some(name));
+        let _ = self.engine.send(Cmd::Load { model: models::path(name), system: tray::system_lang() });
+    }
+
+    fn download(&mut self, e: Entry) {
+        let name = e.name.clone();
+        let title = tray::title(&name);
+        self.downloading = Some(name.clone());
+        self.tray.set_downloading(Some(&name));
+        if self.phase == Phase::Idle {
+            hud::progress(&title, 0.0);
+        }
+        let done_name = name.clone();
+        models::download(
+            e,
+            move |f| {
+                let title = title.clone();
+                main_async(move || with_app(|a| if a.phase == Phase::Idle { hud::progress(&title, f) }));
+            },
+            move |r| main_async(move || on_downloaded(done_name, r)),
+        );
+    }
+
+    /// `t0`: when the trigger went down.
+    fn start(&mut self, t0: Instant) {
+        self.phase = Phase::Idle;
+        if self.model.is_none() {
+            let msg = match &self.downloading {
+                Some(_) => "The model is still downloading",
+                None => "Choose a model in the TinyVox menu first",
+            };
+            hud::error(msg);
+            return;
+        }
+        self.id += 1;
+        let _ = self.engine.send(Cmd::Start(self.id));
+        match audio::Mic::start(self.engine.clone()) {
+            Ok(mic) => {
+                self.mic = Some(mic);
+                self.phase = Phase::Holding(t0);
+                hotkey::set_dictating(true);
+                hud::show(Mode::Rec);
+                self.tray.set_recording(true);
+            }
+            Err(e) => {
+                eprintln!("tinyvox: {e}");
+                let _ = self.engine.send(Cmd::Cancel);
+                hud::error(&e);
+            }
+        }
+    }
+
+    /// Hands-free: recording goes on after the key is up.
+    fn lock(&mut self) {
+        if self.phase != Phase::Idle {
+            self.phase = Phase::Locked;
+            hud::set_mode(Mode::Locked);
+        }
+    }
+
+    fn stop(&mut self) {
+        self.mic = None;
+        let _ = self.engine.send(Cmd::Stop);
+        self.phase = Phase::Finishing;
+        hotkey::set_dictating(false);
+        hud::set_mode(Mode::Busy);
+        self.tray.set_recording(false);
+    }
+
+    fn cancel(&mut self) {
+        match self.phase {
+            Phase::Idle => return,
+            Phase::Pending(_) => {
+                self.phase = Phase::Idle;
+                return;
+            }
+            _ => {}
+        }
+        let _ = self.engine.send(Cmd::Cancel);
+        self.close();
+        hud::hide();
+    }
+
+    /// Back to idle: microphone off, Esc back to the apps.
+    fn close(&mut self) {
+        self.mic = None;
+        self.phase = Phase::Idle;
+        hotkey::set_dictating(false);
+        self.tray.set_recording(false);
+        if let Some(name) = self.pending.take() {
+            self.load(&name);
+        }
+    }
+}
+
+fn on_downloaded(name: String, r: Result<(), String>) {
+    with_app(|a| {
+        a.downloading = None;
+        a.tray.set_downloading(None);
+        match r {
+            Ok(()) => {
+                a.tray.set_local(&name, true);
+                if a.phase == Phase::Idle {
+                    a.load(&name);
+                    hud::hint(&format!("Hold {} and speak", Tray::saved_trigger().name()));
+                } else {
+                    a.pending = Some(name);
+                }
+            }
+            Err(e) => {
+                eprintln!("tinyvox: download {name}: {e}");
+                if a.phase == Phase::Idle {
+                    hud::error(&e);
+                }
+            }
+        }
+    });
+}

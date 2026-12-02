@@ -1,0 +1,30 @@
+[package]
+name = "tinyvox"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "On-device dictation for macOS: hold a key, speak, the text lands in the focused field"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/esurkov1/TinyVox"
+publish = false
+
+[dependencies]
+block2 = "0.6.2"
+cpal = "0.18.2"
+dispatch2 = "0.3.1"
+libc = "0.2.191"
+objc2 = "0.6.5"
+objc2-app-kit = "0.3.2"
+objc2-core-foundation = "0.3.2"
+objc2-core-graphics = "0.3.2"
+objc2-foundation = "0.3.2"
+objc2-service-management = "0.3.2"
+serde_json = "1.0.154"
+tinyasr = { version = "0.1.0", path = "vendor/tinyasr" }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = true
