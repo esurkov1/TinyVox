@@ -205,7 +205,7 @@ fn about() {
     let alert = NSAlert::new(mtm);
     alert.setMessageText(&NSString::from_str(&format!("TinyVox {}", env!("CARGO_PKG_VERSION"))));
     alert.setInformativeText(&NSString::from_str(
-        "Dictation for macOS: speech is recognized right on this Mac and never leaves it.\n\n\
+        "Offline dictation for macOS: speech is recognized right on this Mac and never leaves it.\n\n\
          © 2026 Eugene Surkov. Free software under the GNU GPL 3.0 or later, with absolutely no warranty.\n\n\
          Recognition: TinyASR by dkaraush (GPL-3.0). Models trained on YODAS (ESPnet, CC BY 3.0). \
          Voice activity detection: Silero VAD (MIT).",

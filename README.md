@@ -5,9 +5,10 @@
 <h1 align="center">TinyVox</h1>
 
 <p align="center">
-  <b>Dictation for macOS that lives in the notch.</b><br>
+  <b>Offline dictation for macOS that lives in the notch.</b><br>
   Hold a key, speak, let go — the text lands in whatever field you're typing in.<br>
-  Recognized entirely on your Mac by <a href="https://github.com/dkaraush/tinyasr">TinyASR</a>. No cloud, no account, no subscription.
+  Works with no internet connection: speech is recognized right on your Mac by <a href="https://github.com/dkaraush/tinyasr">TinyASR</a>.<br>
+  No cloud, no account, no subscription.
 </p>
 
 <p align="center">
@@ -16,7 +17,8 @@
 
 ## Why TinyVox
 
-- **Private by design.** Audio never leaves your Mac. The only network traffic is downloading the speech model you pick, from the TinyASR repository on GitHub.
+- **Fully offline.** Download a speech model once (30–37 MB) and TinyVox never needs the internet again: on a plane, off the grid, behind a corporate firewall. There is no server to be down, slow or rate-limited.
+- **Private by design.** Because nothing goes online, your audio and text never leave your Mac. No one can read, store or train on what you say.
 - **Fast.** The model loads in about 0.2 s at launch. When you let go of the key, the final pass takes 50–100 ms, so the text is there before you look for it (Apple M2 Max).
 - **Tiny.** A 1 MB native Rust binary: no Electron, no web view, no Python. The download is a 2.8 MB disk image; the model you choose adds 30–37 MB.
 - **Works everywhere.** Chats, mail, notes, code editors, browsers: anything that accepts paste.
@@ -72,11 +74,11 @@ The list in the app is read live from the TinyASR repository, so new models show
 
 **How the language is chosen.** If the model knows your system language, TinyVox recognizes in that language only. It's the fastest option, and English said in between still comes out as English. Otherwise TinyVox lets TinyASR pick among the model's languages on every pass. That's slower: each extra language costs another pass, and close languages can get mixed up. That's why the system language wins when it can.
 
-## Privacy
+## Offline and private
 
-- Speech is recognized on-device by TinyASR. Nothing you say is stored or sent anywhere.
+- Speech is recognized on-device by TinyASR. Once a model is downloaded, TinyVox works with Wi-Fi off. Nothing you say is stored or sent anywhere.
 - The microphone is on only while you dictate; macOS shows its orange indicator meanwhile.
-- Network access: the GitHub API (to list models) and the model download itself, only when you choose a model. No analytics, no telemetry.
+- Network use is limited to models. At launch TinyVox asks the GitHub API for the model list once, so the **Model** menu can offer new ones; offline, it skips this and works as usual. The model you pick is downloaded from the TinyASR repository. No analytics, no telemetry, no update checks.
 - Text is inserted through the clipboard: TinyVox puts the text there, presses ⌘V, and half a second later puts your previous clipboard back, unless you copied something new in the meantime.
 
 ## Build from source

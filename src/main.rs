@@ -187,12 +187,18 @@ fn on_catalog(r: Result<Vec<Entry>, String>) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("tinyvox: catalog: {e}");
-            let warn = with_app(|a| a.model.is_none() && !std::mem::replace(&mut a.offline_shown, true));
+            // With a model there is nothing to wait for: offline is fine. Without one, keep trying.
+            let (no_model, warn) = with_app(|a| {
+                let none = a.model.is_none();
+                (none, none && !std::mem::replace(&mut a.offline_shown, true))
+            });
             if warn {
                 hud::error("No connection to GitHub: could not get the model list");
             }
-            let when = DispatchTime::try_from(CATALOG_RETRY).unwrap();
-            let _ = DispatchQueue::main().after(when, fetch_catalog);
+            if no_model {
+                let when = DispatchTime::try_from(CATALOG_RETRY).unwrap();
+                let _ = DispatchQueue::main().after(when, fetch_catalog);
+            }
             return;
         }
     };
