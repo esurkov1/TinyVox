@@ -54,8 +54,8 @@ fn pick_langs(m: &Models, system: &str) -> Vec<String> {
 
 fn load(model: &PathBuf, vad: &[u8], system: &str) -> Result<(Models, Vec<String>), String> {
     let t = Instant::now();
-    let asr = std::fs::read(model).map_err(|e| e.to_string())?;
-    let mut m = Models::load(tinyasr::Files { asr: &asr, vad })?;
+    let asr = Mapped::open(model)?;
+    let mut m = Models::load(tinyasr::Files { asr: asr.bytes(), vad })?;
     drop(asr);
     m.set_threads(THREADS);
     let langs = pick_langs(&m, system);
@@ -66,6 +66,40 @@ fn load(model: &PathBuf, vad: &[u8], system: &str) -> Result<(Models, Vec<String
     drop(s);
     eprintln!("tinyvox: {} ({}) ready in {:?}", model.display(), langs.join(","), t.elapsed());
     Ok((m, langs))
+}
+
+/// A model file mapped read-only: `Models::load` copies what it keeps, so the 30-40 MB of the file never sit on the
+/// heap (read into it, they stayed in the process after the free: malloc keeps blocks that size). A download replaces
+/// the file by rename, which leaves a mapping of the old one intact.
+struct Mapped {
+    p: *mut libc::c_void,
+    len: usize,
+}
+
+impl Mapped {
+    fn open(path: &PathBuf) -> Result<Mapped, String> {
+        use std::os::fd::AsRawFd;
+        let f = std::fs::File::open(path).map_err(|e| e.to_string())?;
+        let len = f.metadata().map_err(|e| e.to_string())?.len() as usize;
+        if len == 0 {
+            return Err("empty model file".into());
+        }
+        let p = unsafe { libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ, libc::MAP_PRIVATE, f.as_raw_fd(), 0) };
+        if p == libc::MAP_FAILED {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+        Ok(Mapped { p, len })
+    }
+
+    fn bytes(&self) -> &[u8] {
+        unsafe { std::slice::from_raw_parts(self.p.cast(), self.len) }
+    }
+}
+
+impl Drop for Mapped {
+    fn drop(&mut self) {
+        unsafe { libc::munmap(self.p, self.len) };
+    }
 }
 
 fn new_session<'m>(m: &'m Models, langs: &[String]) -> Session<'m> {

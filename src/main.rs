@@ -2,6 +2,7 @@
 //! field. A short tap starts hands-free dictation (tap again to finish), Esc cancels.
 //! Speech models come from the tinyasr repository: picked on first launch (or in the menu), downloaded once.
 
+mod alloc;
 mod audio;
 mod engine;
 mod hotkey;
@@ -28,6 +29,9 @@ use hotkey::{Key, Trigger};
 use hud::Mode;
 use models::Entry;
 use tray::Tray;
+
+#[global_allocator]
+static ALLOC: alloc::Alloc = alloc::Alloc;
 
 /// A press shorter than this is a tap: hands-free mode.
 const TAP: Duration = Duration::from_millis(300);
