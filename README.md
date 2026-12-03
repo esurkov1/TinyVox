@@ -120,7 +120,7 @@ TinyASR streams a Zipformer2 transducer while you speak. It re-decodes the open 
 | `src/models.rs` | Model catalog from GitHub, download and unpacking (system `curl` and `gunzip`) |
 | `src/tray.rs` | Menu bar icon and menu, preferences, About |
 | `src/login.rs` | Login item on first launch |
-| `vendor/tinyasr` | TinyASR source at commit [`bcf0eb1`](https://github.com/dkaraush/tinyasr/tree/bcf0eb100590d737f07952736d9391fa18d88c49), unchanged, without models |
+| `vendor/tinyasr` | TinyASR source at commit [`5144cc9`](https://github.com/dkaraush/tinyasr/tree/5144cc9dc6251fc6f451d59f3431e1664ab07fc3), unchanged, without models |
 
 ## Limitations
 

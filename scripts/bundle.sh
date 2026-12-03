@@ -18,7 +18,7 @@ cp assets/AppIcon.icns "$res/AppIcon.icns"
 # tinyasr commit vendored in vendor/tinyasr, and checked.
 vad=target/silero_vad.onnx
 if [ ! -f "$vad" ]; then
-	url=https://raw.githubusercontent.com/dkaraush/tinyasr/bcf0eb100590d737f07952736d9391fa18d88c49/models/silero_vad.onnx.gz
+	url=https://raw.githubusercontent.com/dkaraush/tinyasr/5144cc9dc6251fc6f451d59f3431e1664ab07fc3/models/silero_vad.onnx.gz
 	curl -fsSL "$url" -o "$vad.gz"
 	echo "4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13  $vad.gz" | shasum -a 256 -c - >/dev/null
 	gunzip -f "$vad.gz"
