@@ -15,6 +15,8 @@
   <img src="docs/island.png" width="760" alt="The TinyVox island under the notch, showing words as they are spoken">
 </p>
 
+> **Need it on a server?** [**TinyVox Server**](https://github.com/esurkov1/tinyvox-server) is the same engine behind HTTP: send an audio or video file, get its text with a timestamp for every word. One Docker image, 20 languages, still fully offline.
+
 ## Why TinyVox
 
 - **Fully offline.** Download a speech model once (30–37 MB) and TinyVox never needs the internet again: on a plane, off the grid, behind a corporate firewall. There is no server to be down, slow or rate-limited.
@@ -137,3 +139,5 @@ It stands on the work of others:
 - [**YODAS v3**](https://huggingface.co/datasets/espnet/yodas3) by ESPnet, CC BY 3.0: the data the models were trained on. Per-source attribution is in the dataset card.
 - [**Silero VAD**](https://github.com/snakers4/silero-vad), MIT: voice activity detection, bundled in the app.
 - Rust crates, under MIT, Apache-2.0 or Zlib: [objc2](https://github.com/madsmtm/objc2) (AppKit, Core Graphics, ServiceManagement bindings), [cpal](https://github.com/RustAudio/cpal) (audio input) and [serde_json](https://github.com/serde-rs/json).
+
+Also by the same author: [**TinyVox Server**](https://github.com/esurkov1/tinyvox-server), offline speech recognition over HTTP.
